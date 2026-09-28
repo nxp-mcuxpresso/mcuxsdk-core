@@ -1,0 +1,7 @@
+/*!
+@defgroup dsc_hscmp_driver HSCMP: High Speed Comparator
+@details The MCUXpresso SDK provides a driver for the High Speed Comparator (HSCMP) of MCUXpresso SDK DSC devices.
+
+# HSCMP: High Speed Comparator {#HSCMP}
+
+*/
