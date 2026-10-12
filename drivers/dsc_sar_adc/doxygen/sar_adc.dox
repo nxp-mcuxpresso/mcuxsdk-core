@@ -1,0 +1,7 @@
+/*!
+@defgroup sar_adc_driver SARADC: SAR Analog-to-Digital Converter
+@details The MCUXpresso SDK provides a driver for the SAR Analog-to-Digital Converter (SARADC) of MCUXpresso SDK DSC devices.
+
+# SARADC: SAR Analog-to-Digital Converter {#SARADC}
+
+*/
