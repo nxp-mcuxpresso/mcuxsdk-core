@@ -21,7 +21,7 @@
 /*! @name Driver version */
 /*! @{ */
 /*! @brief FlexCAN driver version. */
-#define FSL_FLEXCAN_DRIVER_VERSION (MAKE_VERSION(2, 2, 1))
+#define FSL_FLEXCAN_DRIVER_VERSION (MAKE_VERSION(2, 2, 2))
 /*! @} */
 
 /*******************************************************************************
@@ -31,7 +31,12 @@
  * @defgroup flexcan_driver_log The Driver Change Log
  * @ingroup flexcan
  * @{
- * The current FLEXCAN driver version is 2.2.1.
+ * The current FLEXCAN driver version is 2.2.2.
+ *
+ * - 2.2.2
+ *   - Bug Fixes
+ *     - Fixed FLEXCAN_EnableTxPinOverride and FLEXCAN_SetTxPinOverrideValue writing the MCR[TPOE]/MCR[TPOV]
+ *       fields to the CTRL2 register instead of the MCR register.
  *
  * - 2.2.1
  *   - Bug Fixes
@@ -1457,21 +1462,37 @@ static inline void FLEXCAN_DisableInterrupts(CAN_Type *base, uint32_t u32Interru
 
 #if (defined(FSL_FEATURE_FLEXCAN_HAS_FAULT_REACTION) && FSL_FEATURE_FLEXCAN_HAS_FAULT_REACTION)
 /*!
- * @brief Enables or disables the fault reaction mode.
+ * @brief Enable or disable the fault reaction.
  *
- * When enabled, FlexCAN enters Freeze mode and drives TX pin to recessive state
- * upon detecting a fault condition. FlexCAN remains in this safe state until
- * the fault condition is cleared and MCR[FRZ] is written to 0 by software.
+ * When enabled, FlexCAN triggers a fault reaction. In response to the fault reaction,
+ * FlexCAN goes into a safe state (Freeze) and drives a safe value (recessive bit) on
+ * the bus.
+ * When the fault condition is removed, FlexCAN remains in Freeze mode until the CPU
+ * writes 0 to MCR[FRZ].
  *
  * This function can be called in any mode.
  *
  * @param base FlexCAN peripheral base address.
  * @param enable True to enable fault reaction, false to disable.
  */
-static inline void FLEXCAN_EnableFaultReaction(CAN_Type *base, bool enable)
+static inline void FLEXCAN_SetFaultReaction(CAN_Type *base, bool enable)
 {
     uint8_t boolConvert = (enable == true) ? 1U : 0U;
     base->CTRL2 = (base->CTRL2 & ~(CAN_CTRL2_FLT_RXN_MASK)) | CAN_CTRL2_FLT_RXN(boolConvert);
+}
+
+/*!
+ * @brief Enable or disable the Freeze mode.
+ *
+ * When enabled, FlexCAN can enter Freeze mode. When disabled, FlexCAN exits from Freeze mode.
+ *
+ * @param base FlexCAN peripheral base address.
+ * @param enable True to enable Freeze mode, false to disable.
+ */
+static inline void FLEXCAN_SetFreezeMode(CAN_Type *base, bool enable)
+{
+    uint8_t boolConvert = (enable == true) ? 1U : 0U;
+    base->MCR = (base->MCR & ~(CAN_MCR_FRZ_MASK)) | CAN_MCR_FRZ(boolConvert);
 }
 #endif
 
@@ -1491,7 +1512,7 @@ static inline void FLEXCAN_EnableFaultReaction(CAN_Type *base, bool enable)
 static inline void FLEXCAN_EnableTxPinOverride(CAN_Type *base, bool enable)
 {
     uint8_t boolConvert = (enable == true) ? 1U : 0U;
-    base->CTRL2 = (base->CTRL2 & ~(CAN_MCR_TPOE_MASK)) | CAN_MCR_TPOE(boolConvert);
+    base->MCR = (base->MCR & ~(CAN_MCR_TPOE_MASK)) | CAN_MCR_TPOE(boolConvert);
 }
 
 /*!
@@ -1505,7 +1526,7 @@ static inline void FLEXCAN_EnableTxPinOverride(CAN_Type *base, bool enable)
 static inline void FLEXCAN_SetTxPinOverrideValue(CAN_Type *base, bool recessive)
 {
     uint8_t boolConvert = (recessive == true) ? 1U : 0U;
-    base->CTRL2 = (base->CTRL2 & ~(CAN_MCR_TPOV_MASK)) | CAN_MCR_TPOV(boolConvert);
+    base->MCR = (base->MCR & ~(CAN_MCR_TPOV_MASK)) | CAN_MCR_TPOV(boolConvert);
 }
 #endif
 

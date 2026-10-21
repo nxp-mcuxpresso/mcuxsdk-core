@@ -1,5 +1,13 @@
 # FLEXCAN
 
+## [2.2.2]
+
+- Improvement
+  - Add enable or disable the Freeze mode API `FLEXCAN_SetFreezeMode`.
+- Bug Fixes
+  - Fixed `FLEXCAN_EnableTxPinOverride` and `FLEXCAN_SetTxPinOverrideValue` writing the MCR[TPOE]/MCR[TPOV]
+    fields to the CTRL2 register instead of the MCR register.
+
 ## [2.2.1]
 
 - Bug Fixes
