@@ -19,3 +19,13 @@ if MCUX_COMPONENT_driver.dsc_i3c
             This is the maximum number of loops to wait for I3C operation status complete.
             If set to 0, it will wait indefinitely.
 endif
+
+config MCUX_HAS_COMPONENT_driver.dsc_i3c_edma
+    bool
+    default y if MCUX_HW_IP_DriverType_DSC_I3C
+
+config MCUX_COMPONENT_driver.dsc_i3c_edma
+    bool "i3c_edma"
+    select MCUX_COMPONENT_driver.dsc_i3c
+    select MCUX_COMPONENT_driver.dsc_edma3
+    depends on MCUX_HAS_COMPONENT_driver.dsc_i3c_edma
