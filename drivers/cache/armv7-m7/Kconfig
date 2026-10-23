@@ -1,4 +1,4 @@
-# Copyright 2024 NXP
+# Copyright 2024, 2026 NXP
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
@@ -10,3 +10,12 @@ config MCUX_COMPONENT_driver.cache_armv7_m7
     bool "cache_armv7_m7"
     select MCUX_COMPONENT_driver.common
     depends on MCUX_HAS_COMPONENT_driver.cache_armv7_m7
+    help
+      L1 instruction and data cache driver for Cortex-M7 and Cortex-M85.
+      It is a thin wrapper of the CMSIS-Core m-profile/armv7m_cachel1.h functions.
+      CMSIS uses this same file for Cortex-M7, Cortex-M52, Cortex-M55 and Cortex-M85,
+      so "armv7_m7" in the name means the cache maintenance model, not the core type.
+      The PL310 L2 cache APIs are only built when the device defines
+      FSL_FEATURE_SOC_L2CACHEC_COUNT.
+      This driver does not maintain the LLC (Last Level Cache); use driver.cache_llc
+      for the LLC.

@@ -1,20 +1,29 @@
 /*!
-@defgroup cache_armv7_m7 CACHE: ARMV7-M7 CACHE Memory Controller
+@defgroup cache_armv7_m7 CACHE: Cortex-M7/Cortex-M85 L1 and PL310 L2 CACHE Controller
 @details The MCUXpresso SDK provides a peripheral driver for the CACHE Controller of 
          MCUXpresso SDK devices.
 
+This driver is used for the L1 caches of Cortex-M7 and Cortex-M85. It is a thin wrapper of the
+CMSIS-Core m-profile/armv7m_cachel1.h functions. CMSIS uses this same file for Cortex-M7, Cortex-M52,
+Cortex-M55 and Cortex-M85, because these cores share the same L1 cache maintenance model.
+"armv7_m7" in the driver name means this cache maintenance model, not the core type.
+
 The CACHE driver is created to help the user more easily operate the cache memory. The APIs for basic operations are including the following three levels:
 
-1L. The L1 cache driver API. This level provides the level 1 caches controller drivers. The L1 caches are mainly integrated in the Core memory system, Cortex-M7 L1 caches, etc. 
+1L. The L1 cache driver API. This level provides the level 1 caches controller drivers. The L1 caches are mainly integrated in the Core memory system, Cortex-M7 and Cortex-M85 L1 caches, etc. 
 For our Cortex-M4 series platforms, the L1 cache is the local memory controller (LMEM) which is not integrated in the Cortex-M4 processer memory system.
 
 2L. The L2 cache driver API. This level provides the level 2 cache controller drivers. The L2 cache
 could be integrated in the CORE memory system or an external L2 cache memory, PL310, etc.
+The L2 cache APIs are only available when the device has a PL310 L2 cache controller
+(FSL_FEATURE_SOC_L2CACHEC_COUNT).
 
 3L. The combined cache driver API.
 This level provides many APIs for combined L1 and L2 cache maintain operations. This is
 provided for MCUXpresso SDK drivers (DMA, ENET, USDHC, etc) which should do the cache maintenance in their 
 transactional APIs.
+On devices that also have an LLC (Last Level Cache), for example RT2660, the combined APIs
+maintain only the L1 cache and do not touch the LLC. Use the LLC driver for LLC maintenance.
 
 # Function groups {#CACHEFuncGrps}
 
