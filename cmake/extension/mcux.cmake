@@ -283,16 +283,21 @@ macro(project project_name)
     # get full_project_board_port_path
     set(project_board_port_path ${__PROJECT_BOARD_PORT_PATH})
     set(project_device_port_path ${__PROJECT_DEVICE_PORT_PATH})
+    unset(MCUXPRESSO_CONFIG_TOOL_MEX_PATH CACHE)
+    unset(MCUXPRESSO_CONFIG_TOOL_MEX_PATH)
+    unset(full_project_port_path)
 
     if (DEFINED project_board_port_path)
-      if (DEFINED core_id)
+      set(mex_file_search_path_list)
+      unset(shared_project_port_path)
+      if (DEFINED core_id AND NOT "${core_id}" STREQUAL "")
         cmake_path(APPEND full_project_port_path ${SdkRootDirPath} ${project_board_port_path} ${core_id})
         list(APPEND mex_file_search_path_list ${full_project_port_path})
         cmake_path(APPEND shared_project_port_path ${SdkRootDirPath} ${project_board_port_path})
         list(APPEND mex_file_search_path_list ${shared_project_port_path})
       else()
         cmake_path(APPEND full_project_port_path ${SdkRootDirPath} ${project_board_port_path})
-        cmake_path(APPEND mex_file_search_path_list ${full_project_port_path})
+        list(APPEND mex_file_search_path_list ${full_project_port_path})
       endif()
 
       # remain the full_project_board_port_path for backward compatible
@@ -300,36 +305,16 @@ macro(project project_name)
       set(board_device_folder "${board}")
       log_debug("full_project_port_path: ${full_project_port_path}")
 
-      set(find_mex_file FALSE)
+      # Prefer the current core, then a compatible MEX directly in the shared
+      # directory. Missing or rejected candidates leave the cache entry unset.
       foreach(mex_file_search_path ${mex_file_search_path_list})
-        file(GLOB_RECURSE mex_files "${mex_file_search_path}/*.mex")
-        list(LENGTH mex_files mex_count)
-        if(mex_count EQUAL 0)
-          log_debug("No .mex file found in ${mex_file_search_path}" ${CMAKE_CURRENT_LIST_FILE})
-        else()
-          list(GET mex_files 0 mex_file)
-          if(mex_count GREATER 1)
-            log_warn("Multiple .mex files found in ${mex_file_search_path}" ${CMAKE_CURRENT_LIST_FILE})
-          endif()
-
-          # Re-configure when mex changes
-          set_property(
-            DIRECTORY
-            APPEND
-            PROPERTY CMAKE_CONFIGURE_DEPENDS ${mex_files})
-
-          get_filename_component(mex_dir "${mex_file}" DIRECTORY)
+        _mcux_find_config_mex(mex_dir "${mex_file_search_path}")
+        if(mex_dir)
           set(MCUXPRESSO_CONFIG_TOOL_MEX_PATH "${mex_dir}" CACHE STRING "Directory containing the MEX file consumed by MCUXpresso Config Tool" FORCE)
           log_debug("Set MCUXPRESSO_CONFIG_TOOL_MEX_PATH ${mex_dir}" ${CMAKE_CURRENT_LIST_FILE})
-          set(find_mex_file TRUE)
           break()
         endif()
       endforeach()
-
-      if(DEFINED MCUXPRESSO_CONFIG_TOOL_MEX_PATH AND NOT find_mex_file)
-          unset(MCUXPRESSO_CONFIG_TOOL_MEX_PATH CACHE)
-          log_debug("Cleared MCUXPRESSO_CONFIG_TOOL_MEX_PATH" ${CMAKE_CURRENT_LIST_FILE})
-      endif()
     elseif (DEFINED project_device_port_path)
       if (DEFINED core_id)
         cmake_path(APPEND full_project_port_path ${SdkRootDirPath} ${project_device_port_path} ${core_id})
