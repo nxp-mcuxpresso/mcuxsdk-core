@@ -83,7 +83,7 @@
  ******************************************************************************/
 
 /*! @brief MAU indirect address base. */
-#define MAU_BASE_ADDR (MAUWRAP_BASE)
+#define MAU_BASE_ADDR (MAU_BASE)
 
 /*! @name MAU data type selectors */
 /*! @{ */

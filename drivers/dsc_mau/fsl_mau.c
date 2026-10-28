@@ -35,10 +35,6 @@ void MAU_Init(void)
     /* Ungate the clock. */
     CLOCK_EnableClock(s_mauClockName[0]);
 #endif /* FSL_SDK_DISABLE_DRIVER_CLOCK_CONTROL */
-
-#if defined(SIM_MISC0_MAU_EN_MASK)
-    SIM->MISC0 |= SIM_MISC0_MAU_EN_MASK;
-#endif
 }
 
 /*!
