@@ -50,13 +50,6 @@
 #define SPC_GLITCH_RESET_TIMEOUT_MAX \
     (uint8_t)(SPC_GLITCH_CORE_VDD_DETECT_SC_TIMEOUT_MASK >> SPC_GLITCH_CORE_VDD_DETECT_SC_TIMEOUT_SHIFT)
 
-/*! @brief What the voltage detectors of one voltage domain are able to do. */
-typedef struct _spc_voltage_domain_capability
-{
-    uint32_t u32SupportedControl; /*!< The bits of @ref _spc_voltage_detect_control the domain implements. */
-    bool bHasLowVoltageLevel;     /*!< Whether the domain implements a low-voltage detect level selection. */
-} spc_voltage_domain_capability_t;
-
 /*******************************************************************************
  * Prototypes
  ******************************************************************************/
@@ -77,18 +70,16 @@ static status_t SPC_WaitRegulatorBusy(SPC_Type *base);
  * Variables
  ******************************************************************************/
 
-/*! @brief Indexed by @ref spc_voltage_domain_t. */
-static const spc_voltage_domain_capability_t s_spcVoltageDomainCapability[] = {
-    /* kSPC_VoltageDomainCore: every response, no detect level selection. */
-    {((uint32_t)kSPC_LowVoltageInterrupt | (uint32_t)kSPC_LowVoltageReset | (uint32_t)kSPC_HighVoltageInterrupt |
-      (uint32_t)kSPC_HighVoltageReset),
-     false},
-    /* kSPC_VoltageDomainSystem: every response and a detect level selection. */
-    {((uint32_t)kSPC_LowVoltageInterrupt | (uint32_t)kSPC_LowVoltageReset | (uint32_t)kSPC_HighVoltageInterrupt |
-      (uint32_t)kSPC_HighVoltageReset),
-     true},
+/*! @brief The supported responses, indexed by @ref spc_voltage_domain_t. */
+static const uint32_t s_spcVoltageDomainControl[] = {
+    /* kSPC_VoltageDomainCore */
+    ((uint32_t)kSPC_LowVoltageInterrupt | (uint32_t)kSPC_LowVoltageReset | (uint32_t)kSPC_HighVoltageInterrupt |
+     (uint32_t)kSPC_HighVoltageReset),
+    /* kSPC_VoltageDomainSystem */
+    ((uint32_t)kSPC_LowVoltageInterrupt | (uint32_t)kSPC_LowVoltageReset | (uint32_t)kSPC_HighVoltageInterrupt |
+     (uint32_t)kSPC_HighVoltageReset),
     /* kSPC_VoltageDomainIO: a low-voltage interrupt only, the reset enable field is not implemented. */
-    {(uint32_t)kSPC_LowVoltageInterrupt, false},
+    (uint32_t)kSPC_LowVoltageInterrupt,
 };
 
 /*! @brief The bits of @ref _spc_glitch_detector_option each detector implements, indexed by
@@ -532,36 +523,23 @@ status_t SPC_SetVoltageDetectConfig(SPC_Type *base,
     status_t status = kStatus_Success;
     uint32_t u32Reg;
     uint32_t u32Requested;
-    uint32_t u32Locked;
-    bool bHasLowVoltageLevel;
 
-    if ((uint32_t)eDomain >= (uint32_t)ARRAY_SIZE(s_spcVoltageDomainCapability))
+    if ((uint32_t)eDomain >= (uint32_t)ARRAY_SIZE(s_spcVoltageDomainControl))
     {
         status = kStatus_InvalidArgument;
     }
-    else if ((psConfig->u32ControlMask & ~s_spcVoltageDomainCapability[(uint32_t)eDomain].u32SupportedControl) != 0UL)
+    else if ((psConfig->u32ControlMask & ~s_spcVoltageDomainControl[(uint32_t)eDomain]) != 0UL)
     {
         /* The domain does not implement one of the requested responses. */
         status = kStatus_InvalidArgument;
     }
     else
     {
-        bHasLowVoltageLevel = s_spcVoltageDomainCapability[(uint32_t)eDomain].bHasLowVoltageLevel;
-
         u32Reg       = SPC_ReadVoltageDetectConfig(base, eDomain);
         u32Requested = SPC_PackVoltageDetectControl(psConfig->u32ControlMask);
 
-        /* The lock bit only covers the reset enables of the domain, and the low-voltage detect level of the domains
-         * that have one. The interrupt enables stay writable. */
-        u32Locked = SPC_VD_CFG_LOCKED_CONTROL_MASK;
-
-        if (bHasLowVoltageLevel)
-        {
-            u32Locked |= SPC_VD_SYS_CFG_LVSEL_MASK;
-            u32Requested |= SPC_VD_SYS_CFG_LVSEL((uint32_t)psConfig->eLowVoltageLevel);
-        }
-
-        if (((u32Reg & SPC_VD_CORE_CFG_LOCK_MASK) != 0UL) && (((u32Reg ^ u32Requested) & u32Locked) != 0UL))
+        if (((u32Reg & SPC_VD_CORE_CFG_LOCK_MASK) != 0UL) &&
+            (((u32Reg ^ u32Requested) & SPC_VD_CFG_LOCKED_CONTROL_MASK) != 0UL))
         {
             /* A locked field ignores the write, so the whole configuration is rejected. */
             status = kStatus_ReadOnly;
@@ -569,17 +547,6 @@ status_t SPC_SetVoltageDetectConfig(SPC_Type *base,
         else
         {
             u32Reg &= ~SPC_VD_CFG_CONTROL_MASK;
-
-            if (bHasLowVoltageLevel)
-            {
-                /* The low-voltage detect level can only be changed while the low-voltage reset and interrupt are
-                 * disabled, which is what the value written here does, and the responses are enabled by the write
-                 * below. */
-                u32Reg &= ~SPC_VD_SYS_CFG_LVSEL_MASK;
-                u32Reg |= SPC_VD_SYS_CFG_LVSEL((uint32_t)psConfig->eLowVoltageLevel);
-
-                SPC_WriteVoltageDetectConfig(base, eDomain, u32Reg);
-            }
 
             u32Reg |= (u32Requested & SPC_VD_CFG_CONTROL_MASK);
 
@@ -600,24 +567,13 @@ status_t SPC_SetVoltageDetectConfig(SPC_Type *base,
 void SPC_GetVoltageDetectConfig(SPC_Type *base, spc_voltage_domain_t eDomain, spc_voltage_detect_config_t *psConfig)
 {
     assert(psConfig != NULL);
-    assert((uint32_t)eDomain < (uint32_t)ARRAY_SIZE(s_spcVoltageDomainCapability));
+    assert((uint32_t)eDomain < (uint32_t)ARRAY_SIZE(s_spcVoltageDomainControl));
 
     uint32_t u32Reg = SPC_ReadVoltageDetectConfig(base, eDomain);
 
     /* The responses the domain does not implement read back as 0 anyway, masking them keeps that true even for a
      * reserved bit that reads back as 1. */
-    psConfig->u32ControlMask =
-        SPC_UnpackVoltageDetectControl(u32Reg) & s_spcVoltageDomainCapability[(uint32_t)eDomain].u32SupportedControl;
-
-    if (s_spcVoltageDomainCapability[(uint32_t)eDomain].bHasLowVoltageLevel)
-    {
-        psConfig->eLowVoltageLevel =
-            (spc_low_voltage_level_t)(uint32_t)((u32Reg & SPC_VD_SYS_CFG_LVSEL_MASK) >> SPC_VD_SYS_CFG_LVSEL_SHIFT);
-    }
-    else
-    {
-        psConfig->eLowVoltageLevel = kSPC_LowVoltageLevelNormal;
-    }
+    psConfig->u32ControlMask = SPC_UnpackVoltageDetectControl(u32Reg) & s_spcVoltageDomainControl[(uint32_t)eDomain];
 }
 
 /*!

@@ -77,14 +77,14 @@
  *  + Voltage detectors
  *      Three voltage domains are supervised, and they do not implement the same detectors:
  *      @verbatim
-        domain  low-voltage interrupt  low-voltage reset  high-voltage interrupt  high-voltage reset  LVD level select
-        CORE            yes                   yes                  yes                   yes                no
-        SYS             yes                   yes                  yes                   yes                yes
-        IO              yes                   no                   no                    no                 no
+        domain  low-voltage interrupt  low-voltage reset  high-voltage interrupt  high-voltage reset
+        CORE            yes                   yes                  yes                   yes
+        SYS             yes                   yes                  yes                   yes
+        IO              yes                   no                   no                    no
         @endverbatim
  *      Each domain has its own configuration register holding the interrupt and reset enables. That register carries a
- *      lock bit, which only protects the reset enables, and on the system domain the low-voltage level select as well:
- *      the interrupt enables stay writable whether the domain is locked or not. Enabling a detector is a separate step,
+ *      lock bit, which only protects the reset enables: the interrupt enables stay writable whether the domain is
+ *      locked or not. Enabling a detector is a separate step,
  *      done through the Active mode configuration register, and it requires the bandgap to be enabled and the LDO_CORE
  *      drive strength not to be low.
  *      Two kinds of information are reported: a latched flag per detector, cleared by writing 1 to it, and a
@@ -108,7 +108,7 @@
  *      do not load the reference.
  *
  *  + External voltage domain isolation
- *      Three external voltage domains can be isolated, and the resulting isolation state is reported back.
+ *      The VDD domain isolation state is reported back. This domain supplies the SPC itself and must not be isolated.
  *
  *  How this peripheral works
  *  -------------------------
@@ -195,7 +195,6 @@
             spc_voltage_detect_config_t sConfig;
 
             sConfig.u32ControlMask   = (uint32_t)kSPC_LowVoltageInterrupt | (uint32_t)kSPC_HighVoltageInterrupt;
-            sConfig.eLowVoltageLevel = kSPC_LowVoltageLevelNormal;
 
             (void)SPC_SetVoltageDetectConfig(SPC, kSPC_VoltageDomainCore, &sConfig);
             (void)SPC_SetVoltageDetectConfig(SPC, kSPC_VoltageDomainSystem, &sConfig);
@@ -438,8 +437,6 @@ enum _spc_external_domain
 {
     kSPC_ExternalDomainVdd = 1UL << 0UL,    /*!< The VDD supply. This domain supplies the SPC itself, so it must not
                                                  be isolated. */
-    kSPC_ExternalDomainVddUsb = 1UL << 1UL, /*!< The VDD_USB supply. */
-    kSPC_ExternalDomainVddP2  = 1UL << 2UL, /*!< The VDD_P2/VDDA supply. */
 };
 
 /*!
@@ -472,17 +469,6 @@ typedef enum _spc_core_ldo_drive_strength
 } spc_core_ldo_drive_strength_t;
 
 /*!
- * @brief The low-voltage detect levels of a voltage domain.
- *
- * Refer to the chip data sheet for the trip point each level stands for.
- */
-typedef enum _spc_low_voltage_level
-{
-    kSPC_LowVoltageLevelNormal = 0x0U, /*!< Use the normal low-voltage detect level. */
-    kSPC_LowVoltageLevelSafe   = 0x1U, /*!< Use the safe low-voltage detect level. */
-} spc_low_voltage_level_t;
-
-/*!
  * @brief The bit of the 4-bit ripple counter a glitch detector triggers on.
  *
  * Selecting a higher bit means more glitches have to be counted within the timeout window before the detector
@@ -509,16 +495,12 @@ typedef enum _spc_sram_operate_voltage
  * @brief The voltage detect configuration of one voltage domain.
  *
  * The same type describes all three domains. A domain that does not implement an option rejects it:
- * + #kSPC_VoltageDomainCore accepts every bit of @ref _spc_voltage_detect_control, and ignores @c eLowVoltageLevel.
- * + #kSPC_VoltageDomainSystem accepts every bit of @ref _spc_voltage_detect_control and uses @c eLowVoltageLevel.
- * + #kSPC_VoltageDomainIO accepts #kSPC_LowVoltageInterrupt only, and ignores @c eLowVoltageLevel.
+ * + #kSPC_VoltageDomainCore and #kSPC_VoltageDomainSystem accept every bit of @ref _spc_voltage_detect_control.
+ * + #kSPC_VoltageDomainIO accepts #kSPC_LowVoltageInterrupt only.
  */
 typedef struct _spc_voltage_detect_config
 {
-    uint32_t u32ControlMask;                  /*!< The responses to enable, a mask of @ref
-                                                   _spc_voltage_detect_control. */
-    spc_low_voltage_level_t eLowVoltageLevel; /*!< The low-voltage detect level, only used by the domains that
-                                                   implement it. */
+    uint32_t u32ControlMask; /*!< The responses to enable, a mask of @ref _spc_voltage_detect_control. */
 } spc_voltage_detect_config_t;
 
 /*!
@@ -879,13 +861,9 @@ static inline spc_sram_operate_voltage_t SPC_GetSRAMOperateVoltage(SPC_Type *bas
  *
  * @note Configuring a domain does not enable its detectors, use SPC_EnableVoltageDetectors() for that.
  *
- * @note The low-voltage detect level of the system domain can only be changed while the low-voltage reset and interrupt
- *       are disabled. This function programs the level with those responses disabled and enables the requested
- *       responses afterwards.
- *
- * @note The reset enables, and the low-voltage detect level of the system domain, are only writable while the domain is
- *       unlocked. This function changes nothing and reports #kStatus_ReadOnly when @p psConfig asks for a locked field
- *       to change, so that a locked configuration is never partially applied.
+ * @note The reset enables are only writable while the domain is unlocked. This function changes nothing and reports
+ *       #kStatus_ReadOnly when @p psConfig asks for a locked field to change, so that a locked configuration is never
+ *       partially applied.
  *
  * @param base SPC peripheral base address.
  * @param eDomain The voltage domain to configure.
@@ -914,9 +892,8 @@ void SPC_GetVoltageDetectConfig(SPC_Type *base, spc_voltage_domain_t eDomain, sp
 /*!
  * @brief Locks the voltage detect reset control of one voltage domain.
  *
- * After invoking this function, writes to the low and high voltage reset enables of @p eDomain, and to the low-voltage
- * detect level of the system domain, are ignored. The interrupt enables stay writable, and the configuration register
- * only resets on a power-on reset.
+ * After invoking this function, writes to the low and high voltage reset enables of @p eDomain are ignored. The
+ * interrupt enables stay writable, and the configuration register only resets on a power-on reset.
  *
  * @param base SPC peripheral base address.
  * @param eDomain The voltage domain to lock.
