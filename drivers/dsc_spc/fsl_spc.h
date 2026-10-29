@@ -163,8 +163,9 @@
         3. SPC_SetSRAMOperateVoltage()
         4. raise the core frequency
         @endverbatim
- *  Mask the voltage detections with SPC_MaskVoltageDetections() around the whole sequence, and unmask them with
- *  SPC_UnmaskVoltageDetections() once the supply has settled.
+ *  SPC_MaskVoltageDetections() enables automatic LVD/HVD response masking during the regulator voltage transition.
+ *  SPC_UnmaskVoltageDetections() disables this automatic masking. Neither function globally disables voltage
+ *  detection or its responses outside a regulator voltage transition.
  *
  *
  * How to use this driver
@@ -207,6 +208,8 @@
  *      From now on a supply excursion sets a flag in VD_STAT and raises the SPC interrupt.
  *
  *  2. Moving the core supply to the overdrive voltage.
+ *      The hardware masks LVD/HVD responses only during the regulator voltage transition, not throughout the
+ *      subsequent flash, SRAM and clock configuration.
  *      @code
             SPC_MaskVoltageDetections(SPC);
 
@@ -958,41 +961,43 @@ static inline uint32_t SPC_GetEnabledVoltageDetectors(SPC_Type *base)
 }
 
 /*!
- * @brief Masks the response of every voltage detector.
+ * @brief Enables automatic LVD/HVD response masking during Active mode regulator voltage changes.
  *
- * While the detections are masked the detectors keep reporting their state, but they no longer raise an interrupt or
- * assert a reset. Mask them around a core supply voltage change, and unmask them with
- * SPC_UnmaskVoltageDetections() once the supply has settled.
+ * The hardware masks the voltage detectors' interrupt and reset responses only while changing the regulator voltage.
+ * This does not globally disable the detectors or their responses outside a voltage transition. Automatic masking
+ * is enabled out of reset.
  *
  * @param base SPC peripheral base address.
  */
 static inline void SPC_MaskVoltageDetections(SPC_Type *base)
 {
-    /* VDD_VD_DISABLE reads 0 out of reset, where the detectors respond: 0 enables the response of the voltage
-     * detectors, 1 disables it. */
-    base->ACTIVE_CFG |= SPC_ACTIVE_CFG_VDD_VD_DISABLE_MASK;
+    base->ACTIVE_CFG &= ~SPC_ACTIVE_CFG_VDD_VD_DISABLE_MASK;
 }
 
 /*!
- * @brief Unmasks the response of every voltage detector.
+ * @brief Disables automatic LVD/HVD response masking during Active mode regulator voltage changes.
+ *
+ * The voltage detectors can generate interrupts or resets even while the regulator voltage is changing.
  *
  * @param base SPC peripheral base address.
  */
 static inline void SPC_UnmaskVoltageDetections(SPC_Type *base)
 {
-    base->ACTIVE_CFG &= ~SPC_ACTIVE_CFG_VDD_VD_DISABLE_MASK;
+    base->ACTIVE_CFG |= SPC_ACTIVE_CFG_VDD_VD_DISABLE_MASK;
 }
 
 /*!
- * @brief Checks whether the response of the voltage detectors is masked.
+ * @brief Checks whether automatic LVD/HVD response masking during regulator voltage changes is enabled.
+ *
+ * This reports the configured masking policy, not whether a voltage transition is currently in progress.
  *
  * @param base SPC peripheral base address.
- * @retval true The detectors do not raise an interrupt and do not assert a reset.
- * @retval false The detectors respond as configured.
+ * @retval true LVD/HVD responses are automatically masked during Active mode regulator voltage changes.
+ * @retval false LVD/HVD responses remain enabled during Active mode regulator voltage changes.
  */
 static inline bool SPC_AreVoltageDetectionsMasked(SPC_Type *base)
 {
-    return ((base->ACTIVE_CFG & SPC_ACTIVE_CFG_VDD_VD_DISABLE_MASK) != 0UL);
+    return ((base->ACTIVE_CFG & SPC_ACTIVE_CFG_VDD_VD_DISABLE_MASK) == 0UL);
 }
 
 /*!
