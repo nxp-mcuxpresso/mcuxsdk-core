@@ -21,7 +21,7 @@
 /*! @name Driver version */
 /*! @{ */
 /*! @brief eDMA driver version */
-#define FSL_EDMA_DRIVER_VERSION (MAKE_VERSION(2, 10, 15)) /*!< Version 2.10.15. */
+#define FSL_EDMA_DRIVER_VERSION (MAKE_VERSION(2, 10, 16)) /*!< Version 2.10.16. */
 /*! @} */
 
 /*! @brief eDMA driver name.
@@ -1028,11 +1028,15 @@ static inline void EDMA_EnableAutoStopRequest(EDMA_Type *base, uint32_t channel,
 
     if (enable)
     {
-        EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base)) |= DMA_CSR_DREQ_MASK;
+        EDMA_TCD_SET16(base, EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base)),
+                       EDMA_TCD_GET16(base, EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base))) |
+                           (DMA_CSR_DREQ_MASK));
     }
     else
     {
-        EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base)) &= MCUX_MASK_INVERT_16(DMA_CSR_DREQ_MASK);
+        EDMA_TCD_SET16(base, EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base)),
+                       EDMA_TCD_GET16(base, EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base))) &
+                           (MCUX_MASK_INVERT_16(DMA_CSR_DREQ_MASK)));
     }
 }
 
@@ -1377,8 +1381,10 @@ static inline void EDMA_TcdSetBandWidthExt(EDMA_Type *base, edma_tcd_t *tcd, edm
     assert(tcd != NULL);
     assert(((uint32_t)tcd & 0x1FU) == 0U);
 
-    EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base)) =
-        (uint16_t)(((EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base)) & MCUX_MASK_INVERT_16(DMA_CSR_BWC_MASK)) | DMA_CSR_BWC(bandWidth)));
+    EDMA_TCD_SET16(base, EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base)),
+                   (uint16_t)(((EDMA_TCD_GET16(base, EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base))) &
+                                MCUX_MASK_INVERT_16(DMA_CSR_BWC_MASK)) |
+                               DMA_CSR_BWC(bandWidth))));
 }
 #endif
 
@@ -1410,8 +1416,10 @@ static inline void EDMA_TcdEnableAutoStopRequestExt(EDMA_Type *base, edma_tcd_t 
     assert(tcd != NULL);
     assert(((uint32_t)tcd & 0x1FU) == 0U);
 
-    EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base)) = (uint16_t)(((EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base)) & MCUX_MASK_INVERT_16(DMA_CSR_DREQ_MASK)) |
-                                                       DMA_CSR_DREQ((true == enable ? 1U : 0U))));
+    EDMA_TCD_SET16(base, EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base)),
+                   (uint16_t)(((EDMA_TCD_GET16(base, EDMA_TCD_CSR(tcd, EDMA_TCD_TYPE(base))) &
+                                MCUX_MASK_INVERT_16(DMA_CSR_DREQ_MASK)) |
+                               DMA_CSR_DREQ((true == enable ? 1U : 0U)))));
 }
 
 /*!
@@ -1505,7 +1513,9 @@ static inline void EDMA_TriggerChannelStart(EDMA_Type *base, uint32_t channel)
 #if defined FSL_EDMA_SOC_IP_EDMA && FSL_EDMA_SOC_IP_EDMA
     EDMA_CORE_BASE(base)->SSRT = DMA_SSRT_SSRT(channel);
 #else
-    EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base)) |= DMA_CSR_START_MASK;
+    EDMA_TCD_SET16(
+        base, EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base)),
+        EDMA_TCD_GET16(base, EDMA_TCD_CSR(EDMA_TCD_BASE(base, channel), EDMA_TCD_TYPE(base))) | (DMA_CSR_START_MASK));
 #endif
 }
 
