@@ -378,8 +378,10 @@ void EDMA_InitChannel(EDMA_Type *base, uint32_t channel, edma_channel_config_t *
     /* dma transfer security level */
     EDMA_SetChannelSecurityLevel(base, channel, channelConfig->securityLevel);
 #endif
+#if defined(DMA_CH_SBR_PAL_MASK)
     /* dma transfer protection level */
     EDMA_SetChannelProtectionLevel(base, channel, channelConfig->protectionLevel);
+#endif
 }
 #endif
 

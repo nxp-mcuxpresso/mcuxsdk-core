@@ -235,6 +235,8 @@ typedef enum _edma_channel_swap_size
 } edma_channel_swap_size_t;
 #endif
 
+#if !(defined(FSL_FEATURE_EDMA_HAS_NO_CH_SBR_ATTR) && FSL_FEATURE_EDMA_HAS_NO_CH_SBR_ATTR) || \
+    defined(DMA_CH_SBR_PAL_MASK) || defined(DMA_CH_SBR_MID_MASK)
 /*! @brief eDMA channel system bus information, _edma_channel_sys_bus_info*/
 enum
 {
@@ -242,11 +244,16 @@ enum
     kEDMA_AttributeOutput = DMA_CH_SBR_ATTR_MASK, /*!< DMA's AHB system bus attribute output value. */
 #endif
 
+#if defined(DMA_CH_SBR_PAL_MASK)
     kEDMA_PrivilegedAccessLevel = DMA_CH_SBR_PAL_MASK, /*!< Privileged Access Level for DMA transfers. 0b - User
                                                           protection level; 1b - Privileged protection level. */
+#endif
+#if defined(DMA_CH_SBR_MID_MASK)
     kEDMA_MasterId =
         DMA_CH_SBR_MID_MASK, /*!< DMA's master ID when channel is active and master ID replication is enabled. */
+#endif
 };
+#endif
 
 #if defined FSL_FEATURE_EDMA_HAS_CHANNEL_ACCESS_TYPE && FSL_FEATURE_EDMA_HAS_CHANNEL_ACCESS_TYPE
 /*! @brief eDMA4 channel access type */
@@ -829,6 +836,7 @@ static inline void EDMA_SetChannelSecurityLevel(EDMA_Type *base, uint32_t channe
 }
 #endif
 
+#if defined(DMA_CH_SBR_PAL_MASK)
 /*!
  * @brief Set channel security level.
  *
@@ -867,6 +875,7 @@ static inline void EDMA_SetChannelProtectionLevel(EDMA_Type *base,
         }
     }
 }
+#endif
 
 #endif
 /*!

@@ -9,6 +9,8 @@
     word). Every access to a 16-bit TCD field (SOFF, ATTR, DOFF, CITER, CSR, BITER) that knows the
     instance goes through `EDMA_TCD_SET16` / `EDMA_TCD_GET16`, which access the field as part of its
     32-bit word on such an instance. Without the feature the accesses are the same 16-bit ones as before.
+  - `kEDMA_PrivilegedAccessLevel`, `kEDMA_MasterId` and `EDMA_SetChannelProtectionLevel()` are only
+    defined when the register header has the `CH_SBR` PAL and MID fields.
 
 ## [2.10.15]
 
