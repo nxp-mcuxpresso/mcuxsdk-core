@@ -1,5 +1,10 @@
 # Export App
 
+## [26.12.00]
+
+- Bug Fixes
+  - Remove redundant process warning for kconfig item in CONFIG_BLACK_LIST
+
 ## [26.09.00]
 
 - Bug Fixes

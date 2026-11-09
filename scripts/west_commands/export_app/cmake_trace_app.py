@@ -683,10 +683,10 @@ class CmakeTraceApp(CmakeApp):
             if args[0].startswith("CONFIG_MCUX_PRJSEG_"):
                 if args[0] in self.y_selecting_ps:
                     logger.warning(f"{args[0]} is y-selected by other symbols, so it will not be processed.")
-                elif args[0] in self.promptless_syms:
-                    logger.warning(f"{args[0]} is a promptless symbol, so it will not be processed.")
                 elif args[0] in CONFIG_BLACK_LIST:
                     pass
+                elif args[0] in self.promptless_syms:
+                    logger.warning(f"{args[0]} is a promptless symbol, so it will not be processed.")
                 else:
                     self.trace_receiver["cur_ps"] = args[0]
                     self.trace_receiver["cur_ps_file"] = p_file
