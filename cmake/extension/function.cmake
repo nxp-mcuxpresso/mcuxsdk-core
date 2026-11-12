@@ -583,32 +583,6 @@ function(post_build_process)
 
 endfunction()
 
-function(mcux_add_binary_dependency)
-  cmake_parse_arguments(PARSE_ARGV 0 dependency "" "BINARY;TARGET" "SOURCES")
-  if(dependency_UNPARSED_ARGUMENTS OR dependency_KEYWORDS_MISSING_VALUES OR
-     NOT dependency_BINARY)
-    message(FATAL_ERROR
-      "mcux_add_binary_dependency requires BINARY <file> [TARGET <target>] [SOURCES <sources>...]")
-  endif()
-
-  if(NOT dependency_TARGET)
-    set(dependency_TARGET "${MCUX_SDK_PROJECT_NAME}")
-  endif()
-  if(NOT TARGET "${dependency_TARGET}")
-    message(FATAL_ERROR "Binary dependency target '${dependency_TARGET}' does not exist")
-  endif()
-
-  get_filename_component(binary "${dependency_BINARY}" ABSOLUTE
-                         BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
-  set_property(TARGET ${dependency_TARGET} APPEND PROPERTY LINK_DEPENDS "${binary}")
-  foreach(source IN LISTS dependency_SOURCES)
-    get_filename_component(source "${source}" ABSOLUTE
-                           BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-    set_property(SOURCE "${source}" TARGET_DIRECTORY ${dependency_TARGET}
-                 APPEND PROPERTY OBJECT_DEPENDS "${binary}")
-  endforeach()
-endfunction()
-
 function(mcux_convert_binary)
   set(single_value BINARY TARGET)
   set(multi_value TOOLCHAINS EXTRA_ARGS CONVERT_CUSTOM_COMMANDS)
@@ -730,7 +704,6 @@ function(mcux_convert_binary)
   add_custom_command(
     TARGET ${target_name}
     POST_BUILD
-    BYPRODUCTS "${binary_name}"
     COMMAND
       ${CMAKE_OBJCOPY} ${OBJDUMP_BIN_CMD} ${extra_args}
       ${CMAKE_CURRENT_BINARY_DIR}/${IMAGE_FILE_NAME}${CMAKE_EXECUTABLE_SUFFIX}
