@@ -53,12 +53,133 @@ SSH_CONTROL_PATH_MAX = 90
 # Constants for 'west blobs scan' (mirrors repo_blob_impact.py / binary_inventory.py)
 # ------------------------------------------------------------------
 
-# Build-artifact extensions that count as committed binaries needing migration.
+# A committed file needs migration when it is a binary (see scan_is_binary()).
+# The extension sets below only decide how a file is checked; anything not
+# listed is classified by its content.
+
+# Always binaries, without reading the file. Includes the text-encoded image
+# formats (.hex, .srec) that content sniffing would classify as text.
 SCAN_BINARY_EXTS = {
     '.a', '.lib', '.o', '.obj', '.bin', '.so', '.dll',
     '.hex', '.axf', '.elf', '.out', '.srec',
     '.flm',  # Keil/IAR flash programming algorithm (binary debug-loader image)
 }
+
+# Binary by content but out of migration scope: media, documents, fonts and
+# certificates are not build inputs.
+SCAN_EXCLUDE_EXTS = {
+    '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.tga', '.webp',
+    '.tif', '.tiff',
+    '.wav', '.pcm', '.mp3', '.ogg', '.flac', '.aac', '.m4a', '.opus',
+    '.mp4', '.avi', '.mov', '.mkv', '.webm',
+    '.pdf', '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx', '.odt',
+    '.chm', '.vsd', '.vsdx',
+    '.ttf', '.otf', '.woff', '.woff2', '.eot',
+    '.der', '.crt', '.cer', '.pem', '.p12', '.pfx', '.key', '.csr',
+}
+
+# C and C++ files checked for embedded byte arrays: firmware or data stored as
+# '0x12, 0x34, ...' (e.g. a '*.bin.inc' included into a const array).
+SCAN_ARRAY_EXTS = {'.c', '.h', '.inc', '.inl', '.cc', '.cpp', '.cxx', '.hpp', '.hh'}
+# Minimum number of byte literals for a file to count as an embedded binary.
+SCAN_ARRAY_MIN_BYTES = 4096
+
+# Known text files, skipped without reading. Only a speed-up: an unlisted text
+# file is read and classified as text.
+SCAN_TEXT_EXTS = {
+    '.s', '.asm', '.py', '.pyi', '.rb', '.js', '.ts', '.sh', '.bat', '.cmd',
+    '.ps1', '.cmake', '.txt', '.md', '.rst', '.dox', '.html', '.css', '.xml',
+    '.svg', '.yml', '.yaml', '.json', '.toml', '.ini', '.cfg', '.conf',
+    '.template', '.tmpl', '.dts', '.dtsi', '.ld', '.lds', '.icf', '.scf',
+    '.sct', '.map', '.csv', '.tsv', '.log', '.mk', '.am', '.in', '.mex',
+    '.uvprojx', '.uvoptx', '.uvmpw', '.ewp', '.ewd', '.eww', '.ewt',
+    '.project', '.cproject', '.launch', '.prefs', '.jlinkscript', '.svd',
+    '.defconfig', '.kconfig', '.gitignore', '.gitattributes',
+}
+
+# Marker in a regen extension set: also accept any file scan_is_binary() accepts.
+SCAN_ANY_BINARY = '*'
+
+_SCAN_SNIFF_BYTES = 8192
+_SCAN_TEXT_BYTES = bytes(range(0x20, 0x7F)) + b'\t\n\r\f\b'
+_SCAN_UNICODE_BOMS = (b'\xff\xfe', b'\xfe\xff', b'\x00\x00\xfe\xff')
+# Hex digits of one array element; any width (0xNN, 0xNNNN, 0xNNNNNNNN, ...).
+_SCAN_HEX_DIGITS_RE = re.compile(rb'0[xX]([0-9a-fA-F]{1,16})')
+# One run of hex array elements. Whitespace, comments and macro line
+# continuations ('\' at the end of a line) between elements do not end it.
+_SCAN_HEX_RUN_RE = re.compile(
+    rb'(?:0[xX][0-9a-fA-F]{1,16}[uUlL]*\s*,(?:\s|\\|/\*.*?\*/|//[^\n]*)*)+',
+    re.DOTALL,
+)
+# Every element takes at least 2 characters of text per byte it encodes
+# ('0x1,' is 4 for 1 byte, '0x0123456789abcdef,' is 19 for 8), so shorter
+# runs and files cannot reach SCAN_ARRAY_MIN_BYTES.
+_SCAN_ARRAY_MIN_RUN_SIZE = SCAN_ARRAY_MIN_BYTES * 2
+
+
+def _scan_looks_binary(fpath):
+    '''Content test: NUL byte, or over 30% non-text bytes in the first 8 KB.'''
+    try:
+        with open(fpath, 'rb') as f:
+            chunk = f.read(_SCAN_SNIFF_BYTES)
+    except OSError:
+        return False
+    if not chunk:
+        return False
+    if chunk.startswith(_SCAN_UNICODE_BOMS):
+        return False  # UTF-16/32 text: its NUL padding is not binary content
+    if b'\x00' in chunk:
+        return True
+    try:
+        chunk.decode('utf-8')
+        return False
+    except UnicodeDecodeError as e:
+        if e.start >= len(chunk) - 3:
+            return False  # cut in the middle of a multi-byte character
+    nontext = chunk.translate(None, _SCAN_TEXT_BYTES)
+    return len(nontext) / len(chunk) > 0.30
+
+
+def _scan_has_byte_array(fpath):
+    '''True if a C/C++ file holds one hex array of at least SCAN_ARRAY_MIN_BYTES bytes.
+
+    Elements of any width count by the bytes they encode (0xNN is 1 byte,
+    0xNNNNNNNN is 4). Measuring the largest single run, not the file total,
+    keeps files with many small tables (test vectors, lookup tables) out.
+    '''
+    try:
+        if os.path.getsize(fpath) < _SCAN_ARRAY_MIN_RUN_SIZE:
+            return False
+        with open(fpath, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return False
+    for run in _SCAN_HEX_RUN_RE.finditer(data):
+        if run.end() - run.start() < _SCAN_ARRAY_MIN_RUN_SIZE:
+            continue
+        nbytes = sum((len(d) + 1) // 2 for d in _SCAN_HEX_DIGITS_RE.findall(run.group()))
+        if nbytes >= SCAN_ARRAY_MIN_BYTES:
+            return True
+    return False
+
+
+def scan_is_binary(fpath):
+    '''Return True if a file is a binary that needs migration.
+
+    Known binary extensions count without reading, excluded media/document
+    types never count, C/C++ files count when they embed a large byte array,
+    and every other file is classified by its content.
+    '''
+    ext = os.path.splitext(str(fpath))[1].lower()
+    if ext in SCAN_BINARY_EXTS:
+        return True
+    if ext in SCAN_EXCLUDE_EXTS:
+        return False
+    if ext in SCAN_ARRAY_EXTS:
+        return _scan_has_byte_array(fpath)
+    if ext in SCAN_TEXT_EXTS:
+        return False
+    return _scan_looks_binary(fpath)
 
 # Directories that are build outputs / generated -- skip entirely when scanning.
 SCAN_EXCLUDE_DIR_PARTS = {
@@ -445,8 +566,9 @@ class Blobs(WestCommand):
             action='store_true',
             help='''Bootstrap a new mcux_blobs.yml for a west project that has
                     no manifest yet. Requires a MODULE name and --url. Scans the
-                    project directory for binary candidates (extensions: a lib o
-                    obj so dll, extended by --init-suffix) and emits a fresh
+                    project directory for binary candidates (the same files
+                    'west blobs scan' reports, plus any --init-suffix
+                    extensions) and emits a fresh
                     mcux_blobs.yml alongside them. Combine with --stage to also
                     populate the blob-repo checkout at the same time.''',
         )
@@ -489,8 +611,8 @@ class Blobs(WestCommand):
             dest='init_suffix',
             metavar='EXT',
             help='''Extra file extension (without leading dot) to include when
-                    scanning for binary candidates during --init (repeatable).
-                    Built-in set: a lib o obj so dll.''',
+                    scanning for binary candidates during --init (repeatable),
+                    for files the binary detection would otherwise skip.''',
         )
 
         group = parser.add_argument_group('west blobs scan options')
@@ -1282,14 +1404,12 @@ class Blobs(WestCommand):
         already use ARE this repo's legitimate blob types, so scanning by
         that set can never mistake a stray non-binary file (Makefile,
         CODEOWNERS, NOTICE, .editorconfig, ... none of which carry a
-        tracked extension) for a blob. Falls back to SCAN_BINARY_EXTS (the
-        same build-artifact extension set 'west blobs scan' uses) only when
-        there is no existing manifest to learn from (--init bootstrap) --
-        this must match scan's list, or --init can silently find 0
-        candidates for a repo whose only blobs are an extension missing
-        from a narrower fallback (e.g. a repo whose sole blob is .bin).
-        --init-suffix always extends whichever base applies, so a run can
-        intentionally widen scope beyond the default set.
+        tracked extension) for a blob. When there is no existing manifest to
+        learn from (--init bootstrap), returns the SCAN_ANY_BINARY marker so
+        the scan classifies files the same way 'west blobs scan' does
+        (scan_is_binary()); otherwise --init could find fewer candidates than
+        scan reports. --init-suffix always adds extensions on top, so a run
+        can intentionally include files the classifier would skip.
         '''
         exts = set()
         if old_by_path:
@@ -1298,9 +1418,14 @@ class Blobs(WestCommand):
                 for p in old_by_path if Path(p).suffix
             }
         if not exts:
-            exts |= {e.lstrip('.').lower() for e in SCAN_BINARY_EXTS}
-        exts |= {s.lstrip('.').lower() for s in getattr(args, 'init_suffix', [])}
+            exts.add(SCAN_ANY_BINARY)
+        exts |= self._regen_suffix_exts(args)
         return exts
+
+    @staticmethod
+    def _regen_suffix_exts(args):
+        '''Extensions given with --init-suffix, without the leading dot.'''
+        return {s.lstrip('.').lower() for s in (getattr(args, 'init_suffix', None) or [])}
 
     def _regen_stage_one(self, args, sdk_src, repo_dest, sdk_path):
         '''Copy sdk_src -> repo_dest if missing OR its content differs.
@@ -1322,8 +1447,14 @@ class Blobs(WestCommand):
             self.inf(f'  [staged]    {sdk_path}')
         return True
 
-    def _regen_scan_dir(self, root, prebuilt_root, allowed_exts):
+    def _regen_scan_dir(self, root, prebuilt_root, allowed_exts, suffix_exts=()):
         '''Find files under root whose extension is in allowed_exts.
+
+        If allowed_exts contains SCAN_ANY_BINARY, any file scan_is_binary()
+        accepts is found as well. A C/C++ file (SCAN_ARRAY_EXTS) is found only
+        when scan_is_binary() accepts it, so a manifest entry such as a '.h'
+        firmware array does not make every header a candidate; extensions in
+        suffix_exts (--init-suffix) skip that check.
 
         Returns a dict of sdk_path -> absolute Path, skipping anything not
         under prebuilt_root (so an sdk-relative 'path' can be computed).
@@ -1356,6 +1487,7 @@ class Blobs(WestCommand):
                 return
             found[sdk_path] = fpath
 
+        any_binary = SCAN_ANY_BINARY in allowed_exts
         found = {}
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [
@@ -1365,10 +1497,19 @@ class Blobs(WestCommand):
                 and not any(p.search(d) for p in SCAN_EXCLUDE_DIR_PATTERNS)
             ]
             for fn in filenames:
+                fpath = Path(dirpath) / fn
                 ext = os.path.splitext(fn)[1].lstrip('.').lower()
-                if ext not in allowed_exts:
+                if ext in suffix_exts:
+                    pass
+                elif f'.{ext}' in SCAN_ARRAY_EXTS:
+                    if not ((ext in allowed_exts or any_binary)
+                            and fpath.is_file() and scan_is_binary(fpath)):
+                        continue
+                elif ext not in allowed_exts and not (
+                    any_binary and fpath.is_file() and scan_is_binary(fpath)
+                ):
                     continue
-                _record(Path(dirpath) / fn)
+                _record(fpath)
         return found
 
     def _regen_find_blob_repo(self, module_name, manifest_url, explicit_map):
@@ -1675,7 +1816,8 @@ class Blobs(WestCommand):
                 # Collect binary candidates from the project directory.
                 init_exts = self._regen_allowed_exts(args)
                 project_dir = init_project_paths[name]
-                found = self._regen_scan_dir(project_dir, prebuilt_root, init_exts)
+                found = self._regen_scan_dir(
+                    project_dir, prebuilt_root, init_exts, self._regen_suffix_exts(args))
                 init_blobs = sorted(found.items())   # list of (sdk_path_str, abs_fpath)
                 self.inf(f'  [init] found {len(init_blobs)} binary candidate(s)')
 
@@ -1805,7 +1947,8 @@ class Blobs(WestCommand):
 
                 repo_paths = set()
                 if blob_repo_dir is not None:
-                    raw_rp = set(self._regen_scan_dir(blob_repo_dir, blob_repo_dir, allowed_exts))
+                    raw_rp = set(self._regen_scan_dir(
+                        blob_repo_dir, blob_repo_dir, allowed_exts, self._regen_suffix_exts(args)))
                     # Strip shared_prefix before rebasing onto manifest_rel, the
                     # inverse of _to_repo_path's '{prefix}/{flat}' construction,
                     # so the result lands in the same sdk-relative coordinate
@@ -1830,7 +1973,8 @@ class Blobs(WestCommand):
                             rp = rp[len(prefix_dir):]
                         repo_paths.add((manifest_rel / rp).as_posix())
 
-                sdk_new = self._regen_scan_dir(manifest_dir, prebuilt_root, allowed_exts)
+                sdk_new = self._regen_scan_dir(
+                    manifest_dir, prebuilt_root, allowed_exts, self._regen_suffix_exts(args))
                 sdk_new_paths = {p for p in sdk_new if p not in old_by_path}
 
                 # ------------------------------------------------------------------
@@ -2016,9 +2160,10 @@ class Blobs(WestCommand):
     def scan(self, args):
         '''Report which west projects still contain committed build-artifact binaries.
 
-        Walks every west project directory for files with build-artifact
-        extensions (.a .lib .o .obj .bin .so .dll .hex .axf .elf .out .srec),
-        cross-references the discovered mcux_blobs.yml manifests, and classifies
+        Walks every west project directory for committed binaries (see
+        scan_is_binary(): known binary extensions, other binary content, and
+        C/C++ files embedding large byte arrays; media, documents, fonts and
+        certificates are excluded), cross-references the discovered mcux_blobs.yml manifests, and classifies
         each project into one of three migration states:
 
           not-started  - has committed binaries, no mcux_blobs.yml
@@ -2075,10 +2220,10 @@ class Blobs(WestCommand):
         # ------------------------------------------------------------------ #
         # 3. Find committed build-artifact binaries.              (A1: fast) #
         #                                                                     #
-        # Instead of os.walk (which stats every file in a huge source tree), #
-        # we call "git ls-files -- *.ext ..." per west project.  git reads   #
-        # its packed index directly, which is O(index) not O(disk), so a     #
-        # 100k-file repo like mcuxsdk takes ~0.1s not ~1s per project.       #
+        # Instead of os.walk, we call "git ls-files" per west project and     #
+        # classify each file with scan_is_binary(), which reads a file only  #
+        # when its extension does not decide it (unknown types, and large    #
+        # C/C++ files that may embed a byte array).                          #
         # git also returns ONLY committed files, so a separate                #
         # git-tracking filter step (step 3.5 from earlier versions) is not   #
         # needed: fetched-back blobs that are .gitignored are never listed.  #
@@ -2089,17 +2234,16 @@ class Blobs(WestCommand):
         scan_root = self.prebuilt_root(args)
         allow_re = re.compile(args.allow_regex) if getattr(args, 'allow_regex', None) else None
 
-        # Extension patterns for git pathspecs (e.g. '*.a', '*.bin', ...).
-        # ':(icase)' makes the glob match regardless of case, since git
-        # pathspec globs are case-sensitive by default and some extensions
-        # (e.g. '.FLM') are conventionally uppercase on disk.
-        _ext_patterns = [f':(icase)*{ext}' for ext in SCAN_BINARY_EXTS]
-
         def _git_scan_project(proj_abspath: Path):
-            """Return list of committed binary entries, or None on git failure."""
+            """Return list of committed binary entries, or None on git failure.
+
+            git lists every committed file; scan_is_binary() then decides by
+            extension or content, reading only files it cannot classify by
+            extension.
+            """
             try:
                 result = subprocess.run(
-                    ['git', 'ls-files', '-z', '--'] + _ext_patterns,
+                    ['git', 'ls-files', '-z'],
                     cwd=str(proj_abspath),
                     capture_output=True,
                     text=True,
@@ -2114,6 +2258,10 @@ class Blobs(WestCommand):
             entries = []
             for rel_path in paths:
                 fpath = (proj_abspath / rel_path).resolve()
+                # A tracked file missing on disk still counts when its
+                # extension decides it (unreadable content counts as text).
+                if fpath.is_dir() or not scan_is_binary(fpath):
+                    continue
                 try:
                     sdk_rel = fpath.relative_to(scan_root).as_posix()
                 except ValueError:
@@ -2139,10 +2287,9 @@ class Blobs(WestCommand):
                     and not any(p.search(d) for p in SCAN_EXCLUDE_DIR_PATTERNS)
                 ]
                 for fn in filenames:
-                    ext = os.path.splitext(fn)[1].lower()
-                    if ext not in SCAN_BINARY_EXTS:
-                        continue
                     fpath = (dpath / fn).resolve()
+                    if not fpath.is_file() or not scan_is_binary(fpath):
+                        continue
                     try:
                         sdk_rel = fpath.relative_to(scan_root).as_posix()
                     except ValueError:
