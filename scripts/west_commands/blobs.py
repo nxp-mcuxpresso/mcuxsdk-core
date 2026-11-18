@@ -839,7 +839,8 @@ class Blobs(WestCommand):
                 break
 
         if valid_url is None:
-            raise McuxBlobException('No URL worked for this blob')
+            raise McuxBlobException(
+                f"No URL worked for this blob (tried: {', '.join(urls)})")
         if has_error:
             self.inf(f'Fallback URL worked: {valid_url}')
 
@@ -991,8 +992,8 @@ class Blobs(WestCommand):
         return cache_dirs or [], auto_cache_dir
 
     def fetch(self, args):
-        bad_checksum_count = 0
-        failed_fetch_count = 0
+        bad_checksums = []   # blobs whose checksum did not match after delivery
+        failed_fetches = []  # (blob, reason) for blobs that could not be fetched
         fetch_times = []   # list of (path, elapsed_s) for successfully fetched blobs
         run_t0 = time.perf_counter()
 
@@ -1079,7 +1080,7 @@ class Blobs(WestCommand):
                     fetch_times.append((blob['path'], dt))
                     self.inf(f"  -> from cache in {dt:.3f}s")
                     if not self.verify_blob(blob):
-                        bad_checksum_count += 1
+                        bad_checksums.append(blob)
                     continue
 
                 # Needs network download.
@@ -1163,7 +1164,7 @@ class Blobs(WestCommand):
                             pass
                     fetch_times.append((blob['path'], per_blob_dt))
                     if not self.verify_blob(blob):
-                        bad_checksum_count += 1
+                        bad_checksums.append(blob)
 
             # ------------------------------------------------------------------
             # Pass 4: individual fallbacks (list URLs + batch failures).
@@ -1174,14 +1175,14 @@ class Blobs(WestCommand):
                 try:
                     self.fetch_blob(args, blob)
                 except McuxBlobException as e:
-                    self.err(f"Failed to fetch blob: {e}")
-                    failed_fetch_count += 1
+                    self.err(f"Failed to fetch blob {blob['module']}: {blob['path']}: {e}")
+                    failed_fetches.append((blob, str(e)))
                 else:
                     dt = time.perf_counter() - blob_t0
                     fetch_times.append((blob['path'], dt))
                     self.inf(f"  -> fetched in {dt:.2f}s")
                     if not self.verify_blob(blob):
-                        bad_checksum_count += 1
+                        bad_checksums.append(blob)
 
         # ------------------------------------------------------------------
         # Timing summary
@@ -1196,12 +1197,30 @@ class Blobs(WestCommand):
                 f"(avg {avg_dt:.2f}s/blob, slowest {slowest_dt:.2f}s: {slowest_path})"
             )
 
-        if bad_checksum_count:
-            self.err(f"{bad_checksum_count} blobs have bad checksums")
+        if failed_fetches:
+            self.err(f"{len(failed_fetches)} blobs failed to be fetched:")
+            for blob, reason in failed_fetches:
+                self.err(self._format_failed_blob(blob, reason))
+
+        if bad_checksums:
+            self.err(f"{len(bad_checksums)} blobs have bad checksums:")
+            for blob in bad_checksums:
+                self.err(self._format_failed_blob(blob, 'checksum mismatch'))
             sys.exit(os.EX_DATAERR)
 
-        if failed_fetch_count:
-            self.die(f"{failed_fetch_count} blobs failed to be fetched")
+        if failed_fetches:
+            sys.exit(1)
+
+    @staticmethod
+    def _format_failed_blob(blob, reason):
+        '''One self-contained line identifying a failed blob, for the final
+        summary: module, path, source URL(s), revision when set, and reason.'''
+        urls = blob['url']
+        if isinstance(urls, list):
+            urls = ', '.join(urls)
+        revision = blob.get('revision')
+        where = f"{urls} @ {revision}" if revision else f"{urls}"
+        return f"  - {blob['module']}: {blob['path']} <- {where} ({reason})"
 
     def clean(self, args):
         blobs = self.get_blobs(args)
