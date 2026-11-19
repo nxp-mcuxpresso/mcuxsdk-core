@@ -268,6 +268,111 @@ def get_blob_status(path, sha256):
     return BLOB_OUTDATED
 
 
+# ------------------------------------------------------------------
+# Blob-repo helpers for SHA pinning ('update --publish', 'stamp').
+# Module-level and west-independent so they can be unit-tested with plain
+# local git repositories.
+# ------------------------------------------------------------------
+
+# A pinned revision is always a full 40-hex commit id (never a branch name).
+SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
+
+
+class BlobRepoError(Exception):
+    pass
+
+
+def _git(repo, *args, check=True):
+    r = subprocess.run(
+        ['git', '-C', str(repo), *args],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+    )
+    if check and r.returncode != 0:
+        detail = r.stderr.strip() or r.stdout.strip()
+        raise BlobRepoError(f"git {' '.join(args)} failed in {repo}: {detail}")
+    return r
+
+
+def blob_repo_head(repo):
+    return _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+
+
+def blob_repo_resolve(repo, rev):
+    '''Return the full commit id of rev in repo, or raise BlobRepoError.'''
+    r = _git(repo, 'rev-parse', '--verify', '--quiet', f'{rev}^{{commit}}', check=False)
+    if r.returncode != 0:
+        raise BlobRepoError(f'{rev!r} is not a commit in {repo}')
+    return r.stdout.strip()
+
+
+def blob_repo_files_at(repo, sha):
+    '''Set of repo-paths present in the tree of commit sha.'''
+    out = _git(repo, 'ls-tree', '-r', '-z', '--name-only', sha).stdout
+    return {p for p in out.split('\0') if p}
+
+
+def blob_repo_is_pushed(repo, sha):
+    '''True if some remote-tracking branch contains sha (as of the last fetch/push).'''
+    return bool(_git(repo, 'branch', '-r', '--contains', sha, check=False).stdout.strip())
+
+
+def blob_repo_publish(repo, items, message, push=False):
+    '''Copy files into the blob-repo checkout, commit them, optionally push.
+
+    items is a list of (source_file, repo_path). Refuses to run if the
+    checkout already has staged changes (they would be swept into the
+    commit). If the bytes are identical to HEAD nothing is committed.
+    Returns (head_sha, committed).
+    '''
+    repo = Path(repo)
+    if _git(repo, 'diff', '--cached', '--quiet', check=False).returncode != 0:
+        raise BlobRepoError(
+            f'{repo} has staged changes; commit or unstage them first so they '
+            'are not swept into the blob commit')
+    root = os.path.normpath(str(repo))
+    paths = []
+    for src, rp in items:
+        dest = os.path.normpath(os.path.join(root, rp))
+        if not dest.startswith(root + os.sep):
+            raise BlobRepoError(f'repo-path escapes the blob repo: {rp}')
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(src, dest)
+        paths.append(rp)
+    _git(repo, 'add', '--', *paths)
+    committed = False
+    if _git(repo, 'diff', '--cached', '--quiet', check=False).returncode != 0:
+        _git(repo, 'commit', '-m', message)
+        committed = True
+    if push:
+        branch = _git(repo, 'symbolic-ref', '-q', '--short', 'HEAD', check=False).stdout.strip()
+        if not branch:
+            raise BlobRepoError(f'{repo} is on a detached HEAD; cannot push')
+        _git(repo, 'push', 'origin', branch)
+    return blob_repo_head(repo), committed
+
+
+def stamp_entries(entries, url, sha, present_paths=None):
+    '''Set revision=sha on every git entry for url. Returns (changed, missing).
+
+    An entry whose repo-path is not in present_paths is left untouched and
+    reported in missing, because pinning it would point at a commit that
+    does not contain the file.
+    '''
+    changed = 0
+    missing = []
+    for e in entries:
+        if e.get('url') != url:
+            continue
+        rp = e.get('repo-path') or e.get('path')
+        if present_paths is not None and rp not in present_paths:
+            missing.append(rp)
+            continue
+        if e.get('revision') != sha:
+            e['revision'] = sha
+            changed += 1
+    return changed, missing
+
+
 class Blobs(WestCommand):
     DEFAULT_LIST_FMT = '{module} {status} {path} {type} {abspath}'
 
@@ -413,7 +518,7 @@ class Blobs(WestCommand):
 
         parser.add_argument(
             'subcmd', nargs=1,
-            choices=['list', 'fetch', 'clean', 'check', 'update', 'regen', 'scan'],
+            choices=['list', 'fetch', 'clean', 'check', 'update', 'regen', 'scan', 'stamp'],
             help='sub-command to execute',
         )
 
@@ -502,6 +607,61 @@ class Blobs(WestCommand):
             choices=['img', 'lib'],
             help='''override the inferred blob type (default: "lib" for
                     a/lib/o/obj/so/dll extensions, "img" otherwise)''',
+        )
+
+        pin = parser.add_argument_group('west blobs update / stamp / check (SHA pinning)')
+        pin.add_argument(
+            '--publish',
+            action='store_true',
+            help='''update: copy the file(s) into the blob-repo checkout (found
+                    via --blob-repo MODULE=DIR or auto-detected), git add +
+                    commit them there, take the resulting HEAD commit id and
+                    write it into the entry's revision (and every other entry
+                    of the same url). Without --push the commit stays local.''',
+        )
+        pin.add_argument(
+            '--push',
+            action='store_true',
+            help='''update --publish: also push the blob-repo branch to origin
+                    before stamping, so the pinned commit is fetchable.''',
+        )
+        pin.add_argument(
+            '-m', '--message',
+            default=None,
+            metavar='MSG',
+            help='update --publish: commit message for the blob-repo commit.',
+        )
+        pin.add_argument(
+            '--revision',
+            default=None,
+            metavar='SHA',
+            help='stamp: pin to this blob-repo commit instead of the checkout HEAD.',
+        )
+        pin.add_argument(
+            '--allow-unpushed',
+            action='store_true',
+            dest='allow_unpushed',
+            help='stamp: allow a commit that no remote-tracking branch contains yet.',
+        )
+        pin.add_argument(
+            '--skip-missing',
+            action='store_true',
+            dest='skip_missing',
+            help='''stamp: entries whose repo-path is not in the pinned commit
+                    are left unchanged (warn) instead of aborting the run.''',
+        )
+        pin.add_argument(
+            '--verify',
+            action='store_true',
+            help='''stamp: read-only. Report entries whose revision is not a
+                    40-hex commit id, or whose repo-path is missing at that
+                    commit in the local blob-repo checkout. Exit 1 on problems.''',
+        )
+        pin.add_argument(
+            '--require-pinned',
+            action='store_true',
+            dest='require_pinned',
+            help='check: exit non-zero if any git entry has a non-SHA revision.',
         )
 
         group = parser.add_argument_group('west blobs regen options')
@@ -1278,8 +1438,20 @@ class Blobs(WestCommand):
             + (f', {missing} MISSING' if missing else '')
         )
 
+        unpinned = [
+            b for b in blobs
+            if b.get('fetcher') == 'git' and not SHA40_RE.match(str(b.get('revision') or ''))
+        ]
+        if unpinned:
+            self.wrn(
+                f'{len(unpinned)} git entr(y/ies) are not pinned to a commit SHA '
+                f"(e.g. {unpinned[0]['path']} @ {unpinned[0].get('revision') or 'HEAD'}); "
+                "run 'west blobs stamp <module>' after pushing the blob repo")
+
         if mismatch or missing:
             self.die(f'{mismatch} mismatched, {missing} missing blob(s)')
+        if unpinned and args.require_pinned:
+            self.die(f'{len(unpinned)} entries are not pinned to a commit SHA')
 
     def update(self, args):
         '''Add or refresh a single blob entry from a local file.
@@ -1293,6 +1465,11 @@ class Blobs(WestCommand):
         files = args.modules  # positional MODULE args double as FILE args here
         if not files:
             self.die('usage: west blobs update <file> [<file> ...]')
+
+        if args.push and not args.publish:
+            self.die('--push only applies together with --publish')
+        if args.revision:
+            self.die('--revision is a stamp option; update --publish pins the new HEAD')
 
         overrides_given = args.version or args.description or args.click_through or args.type
         if len(files) > 1 and overrides_given:
@@ -1315,6 +1492,7 @@ class Blobs(WestCommand):
         # manifests are only read once and written once even if several of the
         # given files belong to the same manifest.
         touched = {}
+        publish_items = {}  # manifest_path -> [(fpath, repo_path, url)]
 
         for f in files:
             fpath = Path(f).expanduser().resolve()
@@ -1373,6 +1551,9 @@ class Blobs(WestCommand):
                     self.inf(f'[{name}] {sdk_path}: unchanged (hash already up to date)')
                 else:
                     self.inf(f'[{name}] {sdk_path}: updated {old_sha} -> {new_sha}')
+                if args.publish:
+                    publish_items.setdefault(manifest_path, []).append(
+                        (fpath, existing.get('repo-path') or sdk_path, existing.get('url')))
             else:
                 # Seed fetcher/url/revision/license-path from an existing entry
                 # in the same manifest -- all entries in one repo share those.
@@ -1397,10 +1578,29 @@ class Blobs(WestCommand):
                 new_entry['description'] = args.description or f'{name} blob {fpath.name}'
                 entry_list.append(new_entry)
                 self.inf(f'[{name}] {sdk_path}: NEW entry added (sha256 {new_sha})')
+                if args.publish:
+                    publish_items.setdefault(manifest_path, []).append(
+                        (fpath, new_entry.get('repo-path') or sdk_path, new_entry['url']))
+
+        published = False
+        if args.publish:
+            explicit_map = self._parse_blob_repo_map(args)
+            for manifest_path, items in publish_items.items():
+                self._publish_manifest(args, touched[manifest_path], items, explicit_map)
+            published = True
 
         for manifest_path, data in touched.items():
             manifest_path.write_text(emit_mcux_blobs_yaml(data['blobs']), encoding='utf-8')
             self.inf(f"Wrote {manifest_path} ({len(data['blobs'])} entries)")
+
+        if published:
+            self.inf(
+                '\nNext step: commit the mcux_blobs.yml change in your source PR '
+                '(do NOT commit the binary there).'
+                + ('' if args.push else
+                   '\nThe blob-repo commit is LOCAL only: push it before anyone '
+                   "runs 'west blobs fetch', or the pinned revision will not exist."))
+            return
 
         self.inf(
             '\nNext steps:\n'
@@ -1411,6 +1611,152 @@ class Blobs(WestCommand):
             '     source PR (it should be a small, single-entry diff).\n'
             '  Do NOT commit the binary file itself to this source repo.'
         )
+
+
+    # ------------------------------------------------------------------
+    # SHA pinning helpers and the 'stamp' subcommand
+    # ------------------------------------------------------------------
+
+    def _parse_blob_repo_map(self, args):
+        explicit_map = {}
+        for spec in args.blob_repo:
+            if '=' not in spec:
+                self.die(f'--blob-repo: expected MODULE=DIR, got {spec!r}')
+            mod, _, directory = spec.partition('=')
+            explicit_map[mod.strip()] = directory.strip()
+        return explicit_map
+
+    def _checkout_or_die(self, name, url, explicit_map):
+        checkout = self._regen_find_blob_repo(name, url, explicit_map)
+        if checkout is None:
+            self.die(
+                f'[{name}] no local checkout of the blob repo {url} found. '
+                f'Clone it next to the workspace or pass --blob-repo {name}=<dir>.')
+        return checkout
+
+    def _publish_manifest(self, args, data, items, explicit_map):
+        '''Copy, commit (and push) items into the blob repo, then stamp the SHA.'''
+        name = data['name']
+        by_url = {}
+        for fpath, repo_path, url in items:
+            if not isinstance(url, str) or not url:
+                self.die(f'[{name}] --publish needs a single string url on the entry '
+                         f'for {repo_path}')
+            by_url.setdefault(url, []).append((fpath, repo_path))
+
+        for url, pairs in by_url.items():
+            checkout = self._checkout_or_die(name, url, explicit_map)
+            message = args.message or (
+                f'Add/update {pairs[0][1]}' if len(pairs) == 1
+                else f'Add/update {len(pairs)} blobs ({name})')
+            try:
+                sha, committed = blob_repo_publish(
+                    checkout, [(f, rp) for f, rp in pairs], message, push=args.push)
+                present = blob_repo_files_at(checkout, sha)
+            except BlobRepoError as e:
+                self.die(f'[{name}] {e}')
+            self.inf(
+                f"[{name}] blob repo {checkout}: "
+                f"{'committed' if committed else 'already up to date'}"
+                f"{' + pushed' if args.push else ''} -> {sha}")
+            changed, missing = stamp_entries(data['blobs'], url, sha, present)
+            for rp in missing:
+                self.wrn(f'[{name}] {rp} is not in {sha[:12]}; its revision was left unchanged')
+            self.inf(f'[{name}] pinned {changed} entr(y/ies) to {sha}')
+
+    def stamp(self, args):
+        '''Pin manifest entries to a blob-repo commit id instead of a branch.
+
+        For every git entry of each (module, url): resolve the local blob-repo
+        checkout, take its HEAD (or --revision), verify every repo-path exists
+        at that commit and that the commit is pushed, then write it into
+        'revision:'. Also the way to migrate existing 'revision: main'
+        manifests. With --verify nothing is written; problems exit non-zero.
+        '''
+        explicit_map = self._parse_blob_repo_map(args)
+        manifests = self.discover_manifests(args)
+        unknown = set(args.modules) - {n for n, _, _ in manifests}
+        if unknown:
+            self.die(f'Unknown module(s): {", ".join(sorted(unknown))}')
+
+        problems = 0
+        for name, _mdir, manifest_path in manifests:
+            if args.modules and name not in args.modules:
+                continue
+            with manifest_path.open(encoding='utf-8') as fh:
+                meta = yaml.safe_load(fh) or {}
+            entries = list(meta.get('blobs') or [])
+            urls = []
+            for e in entries:
+                u = e.get('url')
+                if e.get('fetcher') == 'git' and isinstance(u, str) and u not in urls:
+                    urls.append(u)
+
+            if args.verify:
+                files_cache = {}
+                checkout_cache = {}
+                for e in entries:
+                    if e.get('fetcher') != 'git':
+                        continue
+                    rev = str(e.get('revision') or '')
+                    if not SHA40_RE.match(rev):
+                        problems += 1
+                        self.err(f"[{name}] {e['path']}: revision {rev or 'HEAD'!r} is not a commit SHA")
+                        continue
+                    u = e.get('url')
+                    if u not in checkout_cache:
+                        checkout_cache[u] = (self._regen_find_blob_repo(name, u, explicit_map)
+                                             if isinstance(u, str) else None)
+                    checkout = checkout_cache[u]
+                    if checkout is None:
+                        continue  # cannot verify contents without a local checkout
+                    key = (u, rev)
+                    if key not in files_cache:
+                        try:
+                            blob_repo_resolve(checkout, rev)
+                            files_cache[key] = blob_repo_files_at(checkout, rev)
+                        except BlobRepoError as ex:
+                            files_cache[key] = None
+                            problems += 1
+                            self.err(f'[{name}] {ex}')
+                    present = files_cache[key]
+                    rp = e.get('repo-path') or e.get('path')
+                    if present is not None and rp not in present:
+                        problems += 1
+                        self.err(f'[{name}] {rp} is not in commit {rev[:12]}')
+                continue
+
+            if not urls:
+                self.dbg(f'[{name}] no git entries; nothing to stamp')
+                continue
+
+            for url in urls:
+                checkout = self._checkout_or_die(name, url, explicit_map)
+                try:
+                    sha = blob_repo_resolve(checkout, args.revision or 'HEAD')
+                    present = blob_repo_files_at(checkout, sha)
+                    pushed = blob_repo_is_pushed(checkout, sha)
+                except BlobRepoError as ex:
+                    self.die(f'[{name}] {ex}')
+                if not pushed and not args.allow_unpushed:
+                    self.die(
+                        f'[{name}] commit {sha[:12]} in {checkout} is not on any remote '
+                        'branch; push the blob repo first (or pass --allow-unpushed)')
+                changed, missing = stamp_entries(entries, url, sha, present)
+                if missing and not args.skip_missing:
+                    self.die(
+                        f'[{name}] {len(missing)} entr(y/ies) are not in commit {sha[:12]} '
+                        f'(e.g. {missing[0]}); commit them to the blob repo first or '
+                        'pass --skip-missing')
+                for rp in missing:
+                    self.wrn(f'[{name}] {rp} not in {sha[:12]}; left unchanged')
+                self.inf(f'[{name}] {url}: pinned {changed} entr(y/ies) to {sha}')
+            if not args.dry_run:
+                manifest_path.write_text(emit_mcux_blobs_yaml(entries), encoding='utf-8')
+                self.inf(f'Wrote {manifest_path} ({len(entries)} entries)')
+
+        if problems:
+            self.die(f'{problems} problem(s) found')
 
     # ------------------------------------------------------------------
     # regen helpers
