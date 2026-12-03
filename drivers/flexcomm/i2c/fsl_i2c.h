@@ -76,6 +76,7 @@ enum
     kStatus_I2C_Addr_Nak      = MAKE_STATUS(kStatusGroup_FLEXCOMM_I2C, 11), /*!< NAK received for Address */
     kStatus_I2C_EventTimeout  = MAKE_STATUS(kStatusGroup_FLEXCOMM_I2C, 12), /*!< Timeout waiting for bus event. */
     kStatus_I2C_SclLowTimeout = MAKE_STATUS(kStatusGroup_FLEXCOMM_I2C, 13), /*!< Timeout SCL signal remains low. */
+    kStatus_I2C_MasterEndedEarly = MAKE_STATUS(kStatusGroup_FLEXCOMM_I2C, 14), /*!< Master ended transaction early, some data was transferred but not the entire amount requested */
 };
 
 /*! @} */

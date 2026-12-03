@@ -78,12 +78,12 @@ static void I2C_SlaveInternalStateMachineReset(I2C_Type *base);
 static status_t I2C_SlaveDivVal(uint32_t srcClock_Hz, i2c_slave_bus_speed_t busSpeed, uint32_t *divVal);
 
 /*!
- * @brief Poll wait for the SLVPENDING flag.
+ * @brief Poll wait until we need to interact with the I2C slave again
  *
- * Wait for the pending status to be set (SLVPENDING = 1) by polling the STAT register.
+ * Waits for SLVPENDING to set or SLVSEL to clear.
  *
  * @param base The I2C peripheral base address.
- * @return status register at time the SLVPENDING bit is read as set
+ * @return status register at time something happened.
  */
 static uint32_t I2C_SlavePollPending(I2C_Type *base);
 
@@ -1366,14 +1366,14 @@ static uint32_t I2C_SlavePollPending(I2C_Type *base)
         stat = base->STAT;
 #if I2C_RETRY_TIMES != 0U
         waitTimes--;
-    } while ((0U == (stat & I2C_STAT_SLVPENDING_MASK)) && (waitTimes != 0U));
+    } while ((0U == (stat & I2C_STAT_SLVPENDING_MASK)) && (stat & I2C_STAT_SLVSEL_MASK) && (waitTimes != 0U));
 
     if (waitTimes == 0U)
     {
         return (uint32_t)kStatus_I2C_Timeout;
     }
 #else
-    } while (0U == (stat & I2C_STAT_SLVPENDING_MASK));
+    } while ((0U == (stat & I2C_STAT_SLVPENDING_MASK)) && (stat & I2C_STAT_SLVSEL_MASK));
 #endif
 
     return stat;
@@ -1771,6 +1771,11 @@ status_t I2C_SlaveWriteBlocking(I2C_Type *base, const uint8_t *txBuff, size_t tx
             {
                 return kStatus_I2C_Timeout;
             }
+            else if(!(stat & I2C_STAT_SLVSEL_MASK))
+            {
+                // Deselected early by master
+                return kStatus_I2C_MasterEndedEarly;
+            }
         }
     }
 
@@ -1857,6 +1862,11 @@ status_t I2C_SlaveReadBlocking(I2C_Type *base, uint8_t *rxBuff, size_t rxSize)
             if (stat == (uint32_t)kStatus_I2C_Timeout)
             {
                 return kStatus_I2C_Timeout;
+            }
+            else if(!(stat & I2C_STAT_SLVSEL_MASK))
+            {
+                // Deselected early by master
+                return kStatus_I2C_MasterEndedEarly;
             }
         }
     }
