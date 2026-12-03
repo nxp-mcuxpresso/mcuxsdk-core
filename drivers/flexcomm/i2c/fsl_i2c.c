@@ -78,12 +78,12 @@ static void I2C_SlaveInternalStateMachineReset(I2C_Type *base);
 static status_t I2C_SlaveDivVal(uint32_t srcClock_Hz, i2c_slave_bus_speed_t busSpeed, uint32_t *divVal);
 
 /*!
- * @brief Poll wait for the SLVPENDING flag.
+ * @brief Poll wait until we need to interact with the I2C slave again
  *
- * Wait for the pending status to be set (SLVPENDING = 1) by polling the STAT register.
+ * Waits for SLVPENDING to set or SLVSEL to clear.
  *
  * @param base The I2C peripheral base address.
- * @return status register at time the SLVPENDING bit is read as set
+ * @return status register at time something happened.
  */
 static uint32_t I2C_SlavePollPending(I2C_Type *base);
 
@@ -1366,14 +1366,14 @@ static uint32_t I2C_SlavePollPending(I2C_Type *base)
         stat = base->STAT;
 #if I2C_RETRY_TIMES != 0U
         waitTimes--;
-    } while ((0U == (stat & I2C_STAT_SLVPENDING_MASK)) && (waitTimes != 0U));
+    } while ((0U == (stat & I2C_STAT_SLVPENDING_MASK)) && (stat & I2C_STAT_SLVSEL_MASK) && (waitTimes != 0U));
 
     if (waitTimes == 0U)
     {
         return (uint32_t)kStatus_I2C_Timeout;
     }
 #else
-    } while (0U == (stat & I2C_STAT_SLVPENDING_MASK));
+    } while ((0U == (stat & I2C_STAT_SLVPENDING_MASK)) && (stat & I2C_STAT_SLVSEL_MASK));
 #endif
 
     return stat;
@@ -1694,14 +1694,17 @@ void I2C_SlaveDeinit(I2C_Type *base)
  * brief Performs a polling send transfer on the I2C bus.
  *
  * The function executes blocking address phase and blocking data phase.
+ * 
+ * If the master keeps reading bytes after txSize bytes have been transferred, zeros will be transferred.
  *
  * param base  The I2C peripheral base address.
  * param txBuff The pointer to the data to be transferred.
  * param txSize The length in bytes of the data to be transferred.
  * return kStatus_Success Data has been sent.
  * return kStatus_Fail Unexpected slave state (master data write while master read from slave is expected).
+ * return kStatus_I2C_MasterEndedEarly Master aborted the transaction early and not all data was sent.
  */
-status_t I2C_SlaveWriteBlocking(I2C_Type *base, const uint8_t *txBuff, size_t txSize)
+status_t I2C_SlaveWriteBlocking(I2C_Type *base, const uint8_t *txBuff, const size_t txSize)
 {
     const uint8_t *buf = txBuff;
     uint32_t stat;
@@ -1743,7 +1746,8 @@ status_t I2C_SlaveWriteBlocking(I2C_Type *base, const uint8_t *txBuff, size_t tx
     }
 
     /* send bytes up to txSize */
-    while (txSize != 0U)
+    size_t bytesTxed = 0;
+    while (true)
     {
         slaveTransmit = (((stat & I2C_STAT_SLVSTATE_MASK) >> I2C_STAT_SLVSTATE_SHIFT) == (uint32_t)I2C_STAT_SLVST_TX);
 
@@ -1753,28 +1757,34 @@ status_t I2C_SlaveWriteBlocking(I2C_Type *base, const uint8_t *txBuff, size_t tx
             return kStatus_Fail;
         }
 
-        /* Write 8 bits of data to the SLVDAT register */
-        base->SLVDAT = I2C_SLVDAT_DATA(*buf);
+        if (bytesTxed < txSize)
+        {
+            /* Write 8 bits of data to the SLVDAT register */
+            base->SLVDAT = I2C_SLVDAT_DATA(*buf);
+            ++buf;
+        }
+        else
+        {
+            // Out of data to transmit but master has not ended transaction. Write 0s.
+            base->SLVDAT = I2C_SLVDAT_DATA(0);
+        }
+
+        ++bytesTxed;
 
         /* continue transaction */
         base->SLVCTL = I2C_SLVCTL_SLVCONTINUE_MASK;
 
-        /* advance counters and pointers for next data */
-        buf++;
-        txSize--;
-
-        if (txSize != 0U)
+        /* wait for SLVPENDING or transaction end*/
+        stat = I2C_SlavePollPending(base);
+        if (stat == (uint32_t)kStatus_I2C_Timeout)
         {
-            /* wait for SLVPENDING */
-            stat = I2C_SlavePollPending(base);
-            if (stat == (uint32_t)kStatus_I2C_Timeout)
-            {
-                return kStatus_I2C_Timeout;
-            }
+            return kStatus_I2C_Timeout;
+        }
+        else if (!(stat & I2C_STAT_SLVSEL_MASK))
+        {
+            return bytesTxed >= txSize ? kStatus_Success : kStatus_I2C_MasterEndedEarly;
         }
     }
-
-    return kStatus_Success;
 }
 
 /*!
@@ -1787,8 +1797,9 @@ status_t I2C_SlaveWriteBlocking(I2C_Type *base, const uint8_t *txBuff, size_t tx
  * param rxSize The length in bytes of the data to be transferred.
  * return kStatus_Success Data has been received.
  * return kStatus_Fail Unexpected slave state (master data read while master write to slave is expected).
+ * return kStatus_I2C_MasterEndedEarly Master aborted the transaction early and not all data was received.
  */
-status_t I2C_SlaveReadBlocking(I2C_Type *base, uint8_t *rxBuff, size_t rxSize)
+status_t I2C_SlaveReadBlocking(I2C_Type *base, uint8_t *rxBuff, const size_t rxSize)
 {
     uint8_t *buf = rxBuff;
     uint32_t stat;
@@ -1830,7 +1841,8 @@ status_t I2C_SlaveReadBlocking(I2C_Type *base, uint8_t *rxBuff, size_t rxSize)
     }
 
     /* receive bytes up to rxSize */
-    while (rxSize != 0U)
+    size_t bytesRxed = 0;
+    while (true)
     {
         slaveReceive = (((stat & I2C_STAT_SLVSTATE_MASK) >> I2C_STAT_SLVSTATE_SHIFT) == (uint32_t)I2C_STAT_SLVST_RX);
 
@@ -1840,28 +1852,28 @@ status_t I2C_SlaveReadBlocking(I2C_Type *base, uint8_t *rxBuff, size_t rxSize)
             return kStatus_Fail;
         }
 
-        /* Read 8 bits of data from the SLVDAT register */
-        *buf = (uint8_t)base->SLVDAT;
+        if (bytesRxed < rxSize)
+        {
+            /* Read 8 bits of data from the SLVDAT register */
+            *buf = (uint8_t)base->SLVDAT;
+            ++buf;
+        }
+        ++bytesRxed;
 
         /* continue transaction */
         base->SLVCTL = I2C_SLVCTL_SLVCONTINUE_MASK;
 
-        /* advance counters and pointers for next data */
-        buf++;
-        rxSize--;
-
-        if (rxSize != 0U)
+        /* wait for SLVPENDING or transaction end*/
+        stat = I2C_SlavePollPending(base);
+        if (stat == (uint32_t)kStatus_I2C_Timeout)
         {
-            /* wait for SLVPENDING */
-            stat = I2C_SlavePollPending(base);
-            if (stat == (uint32_t)kStatus_I2C_Timeout)
-            {
-                return kStatus_I2C_Timeout;
-            }
+            return kStatus_I2C_Timeout;
+        }
+        else if (!(stat & I2C_STAT_SLVSEL_MASK))
+        {
+            return bytesRxed >= rxSize ? kStatus_Success : kStatus_I2C_MasterEndedEarly;
         }
     }
-
-    return kStatus_Success;
 }
 
 /*!
