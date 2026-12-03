@@ -1797,6 +1797,7 @@ status_t I2C_SlaveWriteBlocking(I2C_Type *base, const uint8_t *txBuff, const siz
  * param rxSize The length in bytes of the data to be transferred.
  * return kStatus_Success Data has been received.
  * return kStatus_Fail Unexpected slave state (master data read while master write to slave is expected).
+ * return kStatus_I2C_MasterEndedEarly Master aborted the transaction early and not all data was received.
  */
 status_t I2C_SlaveReadBlocking(I2C_Type *base, uint8_t *rxBuff, const size_t rxSize)
 {
@@ -1840,7 +1841,7 @@ status_t I2C_SlaveReadBlocking(I2C_Type *base, uint8_t *rxBuff, const size_t rxS
     }
 
     /* receive bytes up to rxSize */
-    size_t bytesRxed;
+    size_t bytesRxed = 0;
     while (true)
     {
         slaveReceive = (((stat & I2C_STAT_SLVSTATE_MASK) >> I2C_STAT_SLVSTATE_SHIFT) == (uint32_t)I2C_STAT_SLVST_RX);
