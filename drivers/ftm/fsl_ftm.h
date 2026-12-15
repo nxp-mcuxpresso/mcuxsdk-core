@@ -574,6 +574,7 @@ static inline ftm_clock_prescale_t FTM_CalculateCounterClkDiv(FTM_Type *base,
                                                               uint32_t counterPeriod_Hz,
                                                               uint32_t srcClock_Hz)
 {
+    (void) base;
     uint8_t i;
     assert((srcClock_Hz / 2U) > counterPeriod_Hz);
     assert((srcClock_Hz / 128U / 0xFFFFU) <= counterPeriod_Hz);
